@@ -489,14 +489,13 @@ impl<'a> Exporter<'a> {
             });
         }
         let content = fs::read_to_string(path).context(ReadSnafu { path })?;
-        let mut frontmatter = String::new();
+        let (frontmatter, body) = extract_frontmatter(&content, path);
 
         let parser_options = Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_GFM;
 
         let mut ref_parser = RefParser::new();
@@ -504,26 +503,8 @@ impl<'a> Exporter<'a> {
         // Most of the time, a reference triggers 5 events: [ or ![, [, <text>, ], ]
         let mut buffer = Vec::with_capacity(5);
 
-        let mut parser = Parser::new_ext(&content, parser_options);
-        'outer: while let Some(event) = parser.next() {
-            // When encountering a metadata block (frontmatter), collect all events until getting
-            // to the end of the block, at which point the nested loop will break out to the outer
-            // loop again.
-            if matches!(event, Event::Start(Tag::MetadataBlock(_kind))) {
-                for event in parser.by_ref() {
-                    match event {
-                        Event::Text(cowstr) => frontmatter.push_str(&cowstr),
-                        Event::End(TagEnd::MetadataBlock(_kind)) => {
-                            continue 'outer;
-                        },
-                        _ => panic!(
-                            "Encountered an unexpected event while processing frontmatter in {}. Please report this as a bug with a copy of the note contents and this text: \n\nEvent: {:?}\n",
-                            path.display(),
-                            event
-                        ),
-                    }
-                }
-            }
+        let parser = Parser::new_ext(body, parser_options);
+        for event in parser {
             if ref_parser.state == RefParserState::Resetting {
                 events.append(&mut buffer);
                 buffer.clear();
@@ -796,6 +777,42 @@ impl<'a> Exporter<'a> {
             Event::End(TagEnd::Link),
         ]
     }
+}
+
+fn extract_frontmatter<'a>(content: &'a str, path: &Path) -> (String, &'a str) {
+    if !content.starts_with("---") {
+        return (String::new(), content);
+    }
+
+    let mut parser =
+        Parser::new_ext(content, Options::ENABLE_YAML_STYLE_METADATA_BLOCKS).into_offset_iter();
+
+    let Some((Event::Start(Tag::MetadataBlock(_)), block_range)) = parser.next() else {
+        return (String::new(), content);
+    };
+    if block_range.start != 0 {
+        return (String::new(), content);
+    }
+
+    let mut frontmatter = String::new();
+    for (event, _range) in parser {
+        match event {
+            Event::Text(cowstr) => frontmatter.push_str(&cowstr),
+            Event::End(TagEnd::MetadataBlock(_)) => {
+                // pulldown-cmark sets `block_range.end` immediately after the closing delimiter,
+                // before any trailing newline on that line.
+                let body = content.get(block_range.end..).unwrap_or("");
+                return (frontmatter, body);
+            }
+            _ => panic!(
+                "Encountered an unexpected event while processing frontmatter in {}. Please report this as a bug with a copy of the note contents and this text: \n\nEvent: {:?}\n",
+                path.display(),
+                event
+            ),
+        }
+    }
+
+    (frontmatter, "")
 }
 
 /// Get the full path for the given filename when it's contained in `vault_contents`, taking into
