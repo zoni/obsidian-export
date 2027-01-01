@@ -8,7 +8,7 @@ runs:
   using: "composite"
   steps:
     - name: Install cargo-binstall
-      uses: cargo-bins/cargo-binstall@main
+      uses: cargo-bins/cargo-binstall@dbda4874bf82bf1d680eaa76cd0b0887b6a38a6d # main
 
     - name: Install cargo bins
       shell: bash
